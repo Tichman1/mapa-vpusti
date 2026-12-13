@@ -129,13 +129,14 @@ a{color:var(--brand);text-decoration:none}
 .mapfab{position:absolute;right:12px;display:flex;flex-direction:column;gap:8px;z-index:800;bottom:calc(24px + var(--safe-b))}
 .fab{width:46px;height:46px;border-radius:14px;border:0;background:var(--surface);box-shadow:var(--shadow);display:grid;place-items:center}
 .fab.primary{background:var(--brand);color:#fff;width:auto;padding:0 14px;gap:6px;display:flex;align-items:center;font-weight:700;font-size:14px}
-.maplegend{position:absolute;left:12px;top:12px;z-index:800;background:var(--surface);border-radius:12px;box-shadow:var(--shadow);padding:8px 12px;font-size:12px;display:flex;gap:12px}
-.maplegend span{display:flex;align-items:center;gap:6px}
 .minipill{display:none}
 .leaflet-control-attribution{font-size:10px}
 .leaflet-container{font:inherit}
-.tiles{filter:saturate(.55) contrast(.95) brightness(1.03)}
-@media (prefers-color-scheme:dark){.tiles{filter:invert(1) hue-rotate(180deg) brightness(.85) saturate(.4)}}
+.mapchips{position:absolute;left:12px;right:64px;top:12px;z-index:800;padding-bottom:4px}
+.mapchips .chip{box-shadow:var(--shadow);border-color:transparent;padding:7px 12px}
+.mapchips .chip.on{border-color:var(--text)}
+.basesw{position:absolute;left:12px;bottom:38px;z-index:800;box-shadow:var(--shadow);background:var(--surface)}
+.ring-dot{width:11px;height:11px;border-radius:50%;border:2.5px solid var(--warn);display:inline-block;flex:none}
 .me{width:16px;height:16px;border-radius:50%;background:#0b5cff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(11,92,255,.25)}
 
 /* ---------- detail sheet ---------- */
@@ -186,7 +187,9 @@ a{color:var(--brand);text-decoration:none}
   body[data-tab="map"] .panel{visibility:hidden}
   body:not([data-tab="map"]) .mapwrap{visibility:hidden}
   .mapfab{bottom:calc(80px + var(--safe-b))}
-  .maplegend,.leaflet-control-zoom{display:none}
+  .leaflet-control-zoom,.leaflet-control-scale{display:none}
+  .mapchips{top:62px;right:12px}
+  .basesw{bottom:calc(80px + var(--safe-b))}
   .minipill{display:flex;position:absolute;left:12px;right:12px;top:12px;z-index:800;background:var(--surface);border-radius:14px;box-shadow:var(--shadow);padding:10px 14px;align-items:center;gap:12px;font-size:13px}
   .minipill .bar{flex:1;margin:0}
   .minipill b{font-size:15px}
@@ -235,7 +238,8 @@ a{color:var(--brand);text-decoration:none}
 
   <section class="mapwrap">
     <div id="map"></div>
-    <div class="maplegend" id="maplegend"></div>
+    <div class="chips mapchips" id="mapfilters"></div>
+    <nav class="seg basesw" id="basesw" aria-label="Mapový podklad"></nav>
     <div class="minipill" id="minipill"></div>
     <div class="mapfab">
       <button class="fab" id="locate" title="Moje poloha" aria-label="Moje poloha">
@@ -347,7 +351,7 @@ const FILTERS = [
   { id:'all', label:'Vše', test:()=>true },
   { id:'ok', label:'Vyčištěné', dot:'ok', test:v=>status(v)==='ok' },
   { id:'todo', label:'Nečištěné', dot:'todo', test:v=>v.managed && !cleaned(v,S.year) },
-  { id:'na', label:'Nespravuje TS', dot:'na', test:v=>!v.managed },
+  { id:'na', label:'Cizí', title:'Nespravuje TS', dot:'na', test:v=>!v.managed },
   { id:'note', label:'Problematické', dot:'warn', test:v=>!!v.note },
 ];
 function visible(){
@@ -358,15 +362,37 @@ function visible(){
 }
 
 /* ---------- mapa ---------- */
-let map, layer, meMarker; const markers = new Map();
+let map, layer, meMarker, baseLayer, curBase; const markers = new Map();
+/* Mapové podklady – Esri a OpenStreetMap, bez API klíče */
+const ESRI = p => `https://server.arcgisonline.com/ArcGIS/rest/services/${p}/MapServer/tile/{z}/{y}/{x}`;
+const ESRI_ATT = 'Podklad &copy; Esri, &copy; OpenStreetMap';
+const DARK = matchMedia('(prefers-color-scheme: dark)').matches;
+const BASES = {
+  light: { label:'Světlá', make:() => L.layerGroup([
+    L.tileLayer(ESRI(DARK ? 'Canvas/World_Dark_Gray_Base' : 'Canvas/World_Light_Gray_Base'), { maxZoom:20, maxNativeZoom:16, attribution:ESRI_ATT }),
+    L.tileLayer(ESRI(DARK ? 'Canvas/World_Dark_Gray_Reference' : 'Canvas/World_Light_Gray_Reference'), { maxZoom:20, maxNativeZoom:16 }) ]) },
+  street: { label:'Mapa', make:() => L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom:20, maxNativeZoom:19, attribution:'&copy; OpenStreetMap' }) },
+  photo: { label:'Letecká', make:() => L.layerGroup([
+    L.tileLayer(ESRI('World_Imagery'), { maxZoom:20, maxNativeZoom:19, attribution:'Snímky &copy; Esri' }),
+    L.tileLayer(ESRI('Reference/World_Transportation'), { maxZoom:20, maxNativeZoom:19 }) ]) },
+};
+function setBase(k){
+  if (!BASES[k]) k = 'light';
+  if (baseLayer) map.removeLayer(baseLayer);
+  baseLayer = BASES[k].make().addTo(map); curBase = k;
+  try{ localStorage.setItem('vpusti-base', k); }catch(e){}
+  document.querySelectorAll('#basesw button').forEach(b => b.classList.toggle('on', b.dataset.b === k));
+}
 function initMap(){
   map = L.map('map', { preferCanvas:true, zoomControl:false }).setView([50.1505, 15.1180], 14);
   L.control.zoom({ position:'topright' }).addTo(map);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom:19, className:'tiles', attribution:'&copy; OpenStreetMap'
-  }).addTo(map);
+  setBase(localStorage.getItem('vpusti-base') || 'light');
   L.control.scale({ imperial:false, position:'bottomleft' }).addTo(map);
+  $('basesw').innerHTML = Object.entries(BASES).map(([k,b]) => `<button data-b="${k}" class="${k===curBase?'on':''}">${b.label}</button>`).join('');
+  $('basesw').onclick = e => { const b = e.target.closest('button'); if (b) setBase(b.dataset.b); };
   layer = L.layerGroup().addTo(map);
+  let lastZ = map.getZoom();
+  map.on('zoomend', () => { const z = map.getZoom(); if (S.data.length && (Math.min(z,17) !== Math.min(lastZ,17))) renderMap(); lastZ = z; });
 }
 function buildMarkers(){
   markers.clear(); layer.clearLayers();
@@ -383,15 +409,14 @@ function renderMap(fit){
   const arr = [...markers.values()].filter(x => vis.has(x.v)).sort((a,b)=>order[status(a.v)]-order[status(b.v)]);
   arr.forEach(({m,v}) => {
     const st = status(v);
-    m.setStyle({ fillColor:COLORS[st], radius: st==='none' ? 4.5 : 6, color: S.sel===v ? '#111827' : '#fff', weight: S.sel===v ? 3 : 1.5 });
+    const prob = !!v.note;
+    const z = map.getZoom(), base = z <= 14 ? 3.5 : z <= 15 ? 4.5 : z <= 16 ? 5.5 : 7;
+    m.setStyle({ fillColor:COLORS[st], radius: st==='none' ? base - 1 : (prob ? base + 1 : base),
+      color: S.sel===v ? '#111827' : (prob ? '#f59e0b' : '#fff'), weight: S.sel===v ? 3 : (prob ? 2.5 : (z <= 14 ? 1 : 1.5)) });
     m.addTo(layer);
   });
   if (fit && arr.length && arr.length < markers.size) map.fitBounds(L.latLngBounds(arr.map(x=>x.m.getLatLng())).pad(.15), { maxZoom:18 });
   const st = stats(S.year);
-  const leg = S.year === S.cur
-    ? `<span><i class="dot" style="background:${COLORS.ok}"></i>Vyčištěno</span><span><i class="dot" style="background:${COLORS.todo}"></i>Zbývá</span>`
-    : `<span><i class="dot" style="background:${COLORS.ok}"></i>Vyčištěno do konce ${S.year}</span><span><i class="dot" style="background:${COLORS.none}"></i>Bez záznamu</span>`;
-  $('maplegend').innerHTML = leg + `<span><i class="dot" style="background:${COLORS.na}"></i>Nespravuje TS</span>`;
   $('minipill').innerHTML = `<b>${Math.round(st.pct*100)} %</b><div class="bar"><i style="width:${st.pct*100}%"></i></div><span>${fmt(st.ok)} / ${fmt(st.managed)} · ${S.year}</span>`;
 }
 
@@ -423,12 +448,12 @@ function renderStats(){
     </div>`;
 }
 function renderFilters(){
-  $('filters').innerHTML =
+  $('filters').innerHTML = $('mapfilters').innerHTML =
     (S.street ? `<button class="chip on" data-street="x">${esc(S.street)} ✕</button>` : '') +
     FILTERS.map(f => {
       const n = S.data.filter(v => f.test(v) && (!S.street || v.loc===S.street)).length;
-      const dot = f.dot ? `<i class="dot" style="background:${f.dot==='warn'?'var(--warn)':COLORS[f.dot]}"></i>` : '';
-      return `<button class="chip ${S.filter===f.id?'on':''}" data-f="${f.id}">${dot}${f.label}<span class="n">${fmt(n)}</span></button>`;
+      const dot = f.dot==='warn' ? '<i class="ring-dot"></i>' : f.dot ? `<i class="dot" style="background:${COLORS[f.dot]}"></i>` : '';
+      return `<button class="chip ${S.filter===f.id?'on':''}" data-f="${f.id}" title="${f.title||f.label}">${dot}${f.label}<span class="n">${fmt(n)}</span></button>`;
     }).join('');
 }
 function renderList(){
@@ -530,7 +555,7 @@ document.addEventListener('DOMContentLoaded', () => {
   $('years').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.year = b.dataset.y; S.shown = PAGE; renderYears(); renderAll(); };
   $('refresh').onclick = load;
   $('bottomnav').onclick = $('tabs').onclick = e => { const b = e.target.closest('button'); if (b) setTab(b.dataset.tab); };
-  $('filters').onclick = e => { const b = e.target.closest('button'); if (!b) return;
+  $('filters').onclick = $('mapfilters').onclick = e => { const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.street) S.street = null; else S.filter = b.dataset.f; S.shown = PAGE; renderFilters(); renderList(); renderMap(true); };
   let qt; $('q').oninput = e => { clearTimeout(qt); qt = setTimeout(()=>{ S.q = e.target.value; S.shown = PAGE; renderList(); renderMap(!!S.q); }, 180); };
   document.addEventListener('click', e => {
