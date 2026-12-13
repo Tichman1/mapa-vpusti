@@ -338,7 +338,7 @@ const cleaned = (v,y) => { const [a] = cycleOf(y);
 function status(v,y=S.year){
   if (!v.managed) return 'na';
   if (cleaned(v,y)) return 'ok';
-  return (y === S.cur) ? 'todo' : 'none';
+  return 'todo'; // nečištěné jsou červené v každém roce
 }
 const COLORS = { ok:'#16a34a', todo:'#ef4444', na:'#3b82f6', none:'#cbd5e1' };
 function stats(y){
